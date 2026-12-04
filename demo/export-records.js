@@ -1,4 +1,5 @@
 import { parseBPA, parseBPARaw } from '../src/index.js'
+import { isBPAHeaderLine } from '../src/bpa-header.js'
 
 const PAGE_SIZE = 50
 
@@ -6,7 +7,7 @@ export const parseBPAForInspection = (text) => {
   const result = parseBPA(text)
   const recognizedLines = text.split(/\r\n|\n|\r/).filter((rawLine) => {
     const line = rawLine.replace(/^\uFEFF/, '')
-    return line.startsWith('02') || line.startsWith('03')
+    return !isBPAHeaderLine(line) && (line.startsWith('02') || line.startsWith('03'))
   })
   return { ...result, rawRecords: parseBPARaw(recognizedLines.join('\n')) }
 }
@@ -26,6 +27,7 @@ export const indexBPARecords = (text, parsed, rawParsed, errors = []) => {
 
   text.split(/\r\n|\n|\r/).forEach((rawLine, index) => {
     const line = rawLine.replace(/^\uFEFF/, '')
+    if (isBPAHeaderLine(line)) return
     const group = line.startsWith('03')
       ? 'individual'
       : line.startsWith('02')

@@ -1,3 +1,4 @@
+import { isBPAHeaderLine } from '../src/bpa-header.js'
 import { indexBPAErrors } from './export-records.js'
 
 const recordKey = ({ cnes, competence, sheetNumber, sequenceNumber, code, cbo, cns }) => {
@@ -34,7 +35,9 @@ export const matchBPAErrors = (
   const sourceLines = exportText.split(/\r\n|\n|\r/)
   const individualLines = sourceLines.flatMap((rawLine, index) => {
     const line = rawLine.replace(/^\uFEFF/, '')
-    return line.startsWith('03') ? [{ lineNumber: index + 1, rawLine: line }] : []
+    return line.startsWith('03') && !isBPAHeaderLine(line)
+      ? [{ lineNumber: index + 1, rawLine: line }]
+      : []
   })
 
   if (

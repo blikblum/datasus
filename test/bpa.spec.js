@@ -159,23 +159,18 @@ describe('BPA', () => {
 
       it('should have control code at 26-29', () => {
         let header = getHeader({ procedures: [{ code: '03.02.04.005-6', quantity: 1 }] })
-        // code 0302040056 + 1 % 1111
-        expect(header.substr(25, 4)).to.be.equal(`${(302040056 + 1) % 1111}`.padStart(4, '0'))
+        expect(header.substr(25, 4)).to.be.equal('1639')
 
         header = getHeader({ procedures: [{ code: '03.02.04.005-6', quantity: 2 }] })
-        // code 0302040056 + 2 % 1111
-        expect(header.substr(25, 4)).to.be.equal(`${(302040056 + 2) % 1111}`.padStart(4, '0'))
+        expect(header.substr(25, 4)).to.be.equal('1641')
 
-        // code 0302040056 + 0302060022 + 3 % 1111
         header = getHeader({
           procedures: [
             { code: '03.02.04.005-6', quantity: 2 },
             { code: '03.02.06.002-2', quantity: 1 },
           ],
         })
-        expect(header.substr(25, 4)).to.be.equal(
-          `${(302040056 + 302060022 + 3) % 1111}`.padStart(4, '0')
-        )
+        expect(header.substr(25, 4)).to.be.equal('2105')
       })
 
       it('should have origin name or cpf at 30-59', () => {
@@ -381,11 +376,12 @@ describe('BPA', () => {
     })
 
     describe('individual entries', () => {
-      it('should have no empty lines when consolidated is false', () => {
+      it('terminates the header and individual record without a blank line', () => {
         const lines = getBpaLines({ procedures: [{}] }, { consolidated: false })
-        expect(lines.length).to.be.equal(2)
+        expect(lines.length).to.be.equal(3)
         expect(lines[0]).to.not.be.empty
         expect(lines[1]).to.not.be.empty
+        expect(lines[2]).to.be.empty
       })
 
       it('should have a identification code at 1-2', () => {

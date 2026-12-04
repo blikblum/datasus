@@ -168,7 +168,7 @@ describe('matchBPAErrors', () => {
   it('marks duplicate record identities as ambiguous', () => {
     const text = getExport()
     const individualLine = text.split('\r\n')[2]
-    const [result] = match(getOccurrences(reportRow()), text + '\r\n' + individualLine)
+    const [result] = match(getOccurrences(reportRow()), text + individualLine + '\r\n')
 
     expect(result.status).to.equal('ambiguous')
     expect(result.matches.map(({ lineNumber }) => lineNumber)).to.deep.equal([3, 4])

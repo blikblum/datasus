@@ -6,7 +6,9 @@ const individual = () => getValidBPAExport(undefined, { consolidated: false }).s
 const consolidated = () => getValidBPAExport(undefined, { individual: false }).split('\r\n')[1]
 const replace = (line, start, width, value) =>
   line.slice(0, start) + value + line.slice(start + width)
-const fieldErrors = (text, field) => parseBPA(text).errors.filter((error) => error.field === field)
+const parseFragment = (text) => parseBPA(text, { validateHeader: false })
+const fieldErrors = (text, field) =>
+  parseFragment(text).errors.filter((error) => error.field === field)
 
 describe('BPA layout validation', () => {
   it('returns records and an empty error array for valid layout data', () => {
@@ -23,7 +25,7 @@ describe('BPA layout validation', () => {
     invalid = replace(invalid, 44, 3, 'ABC')
     invalid = replace(invalid, 85, 3, '131')
     invalid = replace(invalid, 349, 2, 'XY')
-    const { records, errors } = parseBPA(
+    const { records, errors } = parseFragment(
       '01#BPA#ignored\n\n' + invalid + '\n99unknown\n' + individual()
     )
     expect(records.individual).to.have.lengthOf(2)
@@ -48,7 +50,7 @@ describe('BPA layout validation', () => {
   it('keeps short and overlong records and reports their full original line', () => {
     const short = individual().slice(0, 44)
     const long = consolidated() + 'EXTRA'
-    const { records, errors } = parseBPA(short + '\n' + long + '\n' + individual())
+    const { records, errors } = parseFragment(short + '\n' + long + '\n' + individual())
     expect(records.individual).to.have.lengthOf(2)
     expect(records.consolidated).to.have.lengthOf(1)
     expect(records.individual[0].sheetNumber).to.equal(null)
@@ -179,7 +181,7 @@ describe('BPA layout validation', () => {
     let line = replace(individual(), 36, 8, ' '.repeat(8))
     line = replace(line, 142, 8, ' '.repeat(8))
     line = replace(line, 349, 2, '  ')
-    const { records, errors } = parseBPA(line)
+    const { records, errors } = parseFragment(line)
     expect(errors).to.deep.equal([])
     expect(records.individual[0].date).to.equal(null)
     expect(records.individual[0].patient).to.include({
@@ -219,14 +221,14 @@ describe('BPA layout validation', () => {
     line = replace(line, 152, 4, '1234')
     line = replace(line, 349, 2, 'SS')
     for (const competence of ['201001', '202608']) {
-      expect(parseBPA(replace(line, 9, 6, competence)).errors).to.deep.equal([])
+      expect(parseFragment(replace(line, 9, 6, competence)).errors).to.deep.equal([])
     }
   })
 
   it('permits blank INE for any competence', () => {
     const line = replace(individual(), 328, 10, ' '.repeat(10))
     for (const competence of ['201001', '202608']) {
-      const result = parseBPA(replace(line, 9, 6, competence))
+      const result = parseFragment(replace(line, 9, 6, competence))
       expect(result.errors).to.deep.equal([])
       expect(result.records.individual[0].nationalId).to.equal('')
     }
@@ -242,7 +244,7 @@ describe('BPA layout validation', () => {
 
   it('rejects patient CPF and CNS together while preserving both identifiers', () => {
     const both = replace(individual(), 59, 15, '000000000000002')
-    const { records, errors } = parseBPA(both)
+    const { records, errors } = parseFragment(both)
     expect(errors).to.deep.equal([
       {
         lineNumber: 1,
@@ -267,7 +269,7 @@ describe('BPA layout validation', () => {
     const neither = replace(cpfOnly, 338, 11, ' '.repeat(11))
     const cnsOnly = replace(neither, 59, 15, '000000000000002')
     for (const line of [cpfOnly, cnsOnly, neither]) {
-      expect(parseBPA(line).errors).to.deep.equal([])
+      expect(parseFragment(line).errors).to.deep.equal([])
     }
   })
 
@@ -275,7 +277,8 @@ describe('BPA layout validation', () => {
     let line = replace(individual(), 59, 15, 'A00000000000002')
     line = replace(line, 338, 11, 'A2345678901')
     line = replace(line, 349, 1, 'X')
-    const { errors } = parseBPA(line + '\n' + individual())
+    const next = replace(individual(), 47, 2, '02')
+    const { errors } = parseFragment(line + '\n' + next)
     expect(
       errors.map(({ lineNumber, field, message }) => ({ lineNumber, field, message }))
     ).to.deep.equal([
@@ -308,12 +311,12 @@ describe('BPA layout validation', () => {
     ).to.deep.equal([])
   })
 
-  it('does not validate headers and retains CRLF, LF, CR, BOM, and entry-only support', () => {
+  it('can skip header validation and accepts CRLF, LF, CR, BOM, and entry-only input', () => {
     const line = individual()
     for (const separator of ['\r\n', '\n', '\r']) {
-      const result = parseBPA('\uFEFF01#BPA#invalid header' + separator + separator + line)
+      const result = parseFragment('\uFEFF01#BPA#invalid header' + separator + separator + line)
       expect(result.errors).to.deep.equal([])
-      expect(result.records).to.deep.equal(parseBPA(line).records)
+      expect(result.records).to.deep.equal(parseFragment(line).records)
     }
   })
 })

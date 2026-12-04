@@ -54,46 +54,72 @@ const exportText = generateBPA(
 )
 ```
 
-`generateBPA(data, options)` returns a string with a header and CRLF-separated
-fixed-width records. By default, **each procedure produces both** a consolidated
-(`02`) and an individual (`03`) record. Set `consolidated: false` or
-`individual: false` to generate only one kind. Records are numbered in sheets of
-20 entries per kind. `competence` can also be a `Date`; in the object form,
-`month` follows JavaScript's zero-based month numbering. Procedure and patient
-dates must be `Date` objects. The generator formats fields to their fixed widths
-but does not validate whether their values satisfy DATASUS business rules.
+`generateBPA(data, options)` returns a 130-character header and fixed-width
+production records, each terminated with CRLF. By default, **each procedure
+produces both** a consolidated (`02`) and an individual (`03`) record. Set
+`consolidated: false` or `individual: false` to generate only one kind.
+
+Each generated sheet holds up to 20 entries. BPA-C groups by CNES and
+competence, and BPA-I also groups by professional CNS and CBO. Groups follow
+their first appearance in the input and records retain their order within each
+group. Sheet numbers run from 001 to 999 for each instrument, CNES, and
+competence. Assigning sheet 1000 throws a `RangeError`.
+
+The header reports the serialized record count, the number of distinct sheets,
+and a checksum of the serialized procedure codes and quantities from both
+instruments. Supply `destination.indicator` as `M` for a municipality or `E`
+for a state. An omitted indicator is written as a blank and is reported during
+header validation. DATASUS procedure eligibility is a separate business rule.
+
+`competence` can also be a `Date`. In the object form, `month` follows
+JavaScript's zero-based month numbering. Use `Date` objects for procedure and
+patient dates.
 
 For individual records, supply either `patient.cpf` or `patient.cns`. If both are
 provided, the generator emits the CPF and leaves the patient CNS field blank.
 
+Regrouping can change BPA-I sheet and sequence numbers. Check for overlapping
+record keys before importing a regenerated export over previously imported
+production in BPA/SIA.
+
 ## Parse a BPA export
 
 ```js
-const { records, errors } = parseBPA(exportText)
+const { header, records, statistics, errors } = parseBPA(exportText, {
+  strictLineSeparators: true,
+})
 console.log(records.individual[0].patient.name) // 'Ana Lima'
 console.log(records.individual[0].sheetNumber) // 1
-console.log(errors) // all layout validation errors, or []
+console.log(header.competence) // '202608'
+console.log(statistics.controlCode) // 1375
 ```
 
-`parseBPA(text)` returns `{ records, errors }`. `records` contains
+`parseBPA(text, options)` returns `{ header, records, statistics, errors }`. `records` contains
 `{ consolidated, individual }` arrays in file order, including records with
-validation errors. This is a breaking change from the previous return shape:
-access `result.records.individual` instead of `result.individual`.
+validation errors. Both `header` and `statistics` expose `lineCount`, `sheetCount`,
+and `controlCode`. The header contains the declared values plus `competence`,
+`origin: { name, abbrev, document }`, `destination: { name, indicator }`, and
+`appInfo`. Identifiers such as `origin.document` are strings. Counts and the
+checksum are numbers when available. The parser returns `header: null` when
+the header is missing, cannot be decoded, or header validation is disabled.
+An individual computed statistic is `null` when malformed production makes
+it unavailable.
 
-The parser skips headers and blank lines, accepts CRLF, LF, and CR line endings,
-and checks BPAC/BPAI fields against the production-record rules in
-[the export layout](resources/Layout_Exportacao_BPA.pdf). Validation covers widths,
-required fields, numeric formats and padding, dates and competence, sheet/sequence
-and age ranges, declared choices, and ethnicity/race rules. Patient CPF and CNS
-must not be supplied together; supplying both reports a `patient.cpf` error while
-preserving both identifiers in the parsed record. Both fields are optional.
-INE (`nationalId`) is optional; when supplied,
-it must contain ten digits, padded with zeros on the left. Field requirements
-and availability do not depend on competence. The current layout widths
-(48 and 351 characters, excluding line endings) apply to all competences.
-Header rules, check-digit algorithms, external code-table membership, and
-procedure-dependent requirements are not checked. The generator may produce
-records with validation errors.
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `validateHeader` | `true` | Require a single header on the first physical line and validate its fields and totals. Pass `false` to parse production fragments. |
+| `strictLineSeparators` | `false` | Accept CRLF, LF, and CR by default. Pass `true` to require CRLF on every physical line, including the last. |
+
+The parser skips blank lines when counting production. It checks record widths
+and field formats, duplicate record keys, and BPA-I sheets shared by different
+professional groups. Imported BPA-I sequences may run through 99 and may have
+gaps. The header competence describes processing and can differ from the
+production competence. [BPA export layout](resources/Layout_Exportacao_BPA.pdf)
+
+Patient CPF and CNS are both optional. Supplying both reports a `patient.cpf`
+error and preserves both identifiers in the parsed record. If supplied, INE
+(`nationalId`) must contain ten digits, padded with zeros on the left. The
+layout widths of 48 and 351 characters apply to every production competence.
 
 Parsed dates are `Date` objects, numeric fields such as quantity and sheet number
 are numbers, and most identifiers remain strings to preserve leading zeros.
@@ -104,7 +130,7 @@ remain available even when invalid.
 
 Validation continues through every field and line. Each error contains
 `lineNumber` (one-based physical line), `recordType`, `field`, `value`, and
-`message`. Field paths use names such as `patient.homeless`; `field` is `null`
+`message`. Field paths use names such as `patient.homeless`. `field` is `null`
 for a record-width error. `value` is the trimmed field string, or the full line
 for a width error. Errors follow physical-line and field-layout order. Unknown
 record types are reported and skipped; short and overlong recognized records
@@ -115,6 +141,23 @@ remain in the result. Non-string input still throws a `TypeError`.
 // { lineNumber: 26, recordType: '03', field: 'patient.homeless',
 //   value: '0', message: 'Expected one of: S, N' }
 ```
+
+`code` identifies header and file-level validation errors when present.
+
+| Code | Meaning |
+| --- | --- |
+| `HEADER_MISSING` | No header was found. |
+| `HEADER_DUPLICATE` | An additional header was found. |
+| `HEADER_POSITION` | The first header appears after line 1. |
+| `HEADER_INVALID_LENGTH` | The header is a different width from the required 130 characters. |
+| `HEADER_INVALID_FIELD` | A header field has an invalid format or value. |
+| `HEADER_LINE_COUNT_MISMATCH` | The declared production record count differs from the computed count. |
+| `HEADER_SHEET_COUNT_MISMATCH` | The declared sheet count differs from the computed count. |
+| `HEADER_CHECKSUM_MISMATCH` | The declared checksum differs from the computed checksum. |
+| `HEADER_STATISTICS_UNAVAILABLE` | Malformed production prevented a header comparison. |
+| `SHEET_GROUP_CONFLICT` | A BPA-I sheet number is shared by different professional groups in the same CNES and competence. |
+| `DUPLICATE_RECORD_KEY` | A record repeats a sheet identity and sequence number. |
+| `INVALID_LINE_SEPARATOR` | Strict mode found a line without a CRLF terminator. |
 
 To inspect fields without converting or validating their values, use
 `parseBPARaw(text)`:

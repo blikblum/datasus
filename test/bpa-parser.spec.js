@@ -180,15 +180,22 @@ describe('parseBPA', () => {
     const withBlankLines = '\uFEFF' + exportText + '\n\n'
     const entryLines = exportText.split('\n').slice(1).join('\n')
 
-    expect(parseBPA(withBlankLines).records).to.deep.equal(parseBPA(entryLines).records)
-    expect(parseBPA('')).to.deep.equal({
+    const fragmentOptions = { validateHeader: false }
+    expect(parseBPA(withBlankLines).records).to.deep.equal(
+      parseBPA(entryLines, fragmentOptions).records
+    )
+    expect(parseBPA('', fragmentOptions)).to.deep.equal({
+      header: null,
       records: { consolidated: [], individual: [] },
+      statistics: { lineCount: 0, sheetCount: 0, controlCode: 1111 },
       errors: [],
     })
   })
 
   it('collects unknown types and width errors while keeping recognized records', () => {
-    const result = parseBPA('01#BPA#header\n99unknown\n02short\n03short')
+    const result = parseBPA('01#BPA#header\n99unknown\n02short\n03short', {
+      validateHeader: false,
+    })
     expect(result.records.consolidated).to.have.lengthOf(1)
     expect(result.records.individual).to.have.lengthOf(1)
     expect(
@@ -247,8 +254,9 @@ describe('parseBPARaw', () => {
 
   it('ignores extra characters after consolidated entries', () => {
     const text = getExport([procedure], { individual: false })
-    expect(parseBPARaw(text + 'EXTRA')).to.deep.equal(parseBPARaw(text))
-    expect(parseBPA(text + 'EXTRA').errors.some(({ field }) => field === null)).to.equal(true)
+    const overlong = text.slice(0, -2) + 'EXTRA\r\n'
+    expect(parseBPARaw(overlong)).to.deep.equal(parseBPARaw(text))
+    expect(parseBPA(overlong).errors.some(({ field }) => field === null)).to.equal(true)
   })
 
   it('extracts short records with empty strings for missing slices', () => {

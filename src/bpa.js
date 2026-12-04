@@ -1,14 +1,15 @@
 import { normalizeNumberText, padStartNumber, normalizeStringText } from './utils.js'
 import { differenceInYears, format } from 'date-fns'
+import { serializeBPAHeader } from './bpa-header.js'
+import { BPA_LINE_SEPARATOR } from './bpa-layout.js'
+import { assignBPASheets, formatBPACbo, formatBPAProfessionalCns } from './bpa-sheets.js'
+import { calculateBPAStatistics } from './bpa-statistics.js'
 
-const ENTRIES_PER_SHEET = 20
 const THREE_BLANKS = '   '
 const EIGHT_BLANKS = '        '
 const TEN_BLANKS = '          '
 const ELEVEN_BLANKS = '           '
 const EMPTY_DATE = EIGHT_BLANKS
-
-const LINE_SEPARATOR = '\r\n'
 
 const formatCompetence = (competence) => {
   const date = competence instanceof Date ? competence : new Date(competence.year, competence.month)
@@ -16,45 +17,20 @@ const formatCompetence = (competence) => {
   return format(date, 'yyyyMM')
 }
 
-const getHeader = (
-  competence,
-  origin,
-  destination,
-  appInfo,
-  { lineCount, sheetCount, controlAccumulator }
+const getConsolidatedEntry = (
+  procedure,
+  { type, cnes, competence },
+  { sheetNumber, sequenceNumber }
 ) => {
-  const controlCode = controlAccumulator % 1111
-  const header = [
-    '01#BPA#',
-    formatCompetence(competence),
-    padStartNumber(lineCount, 6, '0').slice(0, 6),
-    padStartNumber(sheetCount, 6, '0').slice(0, 6),
-    `${controlCode}`.padStart(4, '0').slice(0, 4),
-    `${normalizeStringText(origin.name)}`.padEnd(30, ' ').slice(0, 30),
-    `${origin.abbrev || ''}`.padEnd(6, ' ').slice(0, 6),
-    normalizeNumberText(origin.cnpj || origin.cpf)
-      .padStart(14, '0')
-      .slice(0, 14),
-    `${destination.name || ''}`.padEnd(40, ' ').slice(0, 40),
-    (destination.indicator || '').slice(0, 1),
-    appInfo.padEnd(10, ' ').slice(0, 10),
-  ].join('')
-
-  return header
-}
-
-const getConsolidatedEntry = (procedure, competence, origin, index) => {
   const { patient = {} } = procedure
-  const sheetNumber = Math.trunc(index / ENTRIES_PER_SHEET) + 1
-  const sequentialNumber = (index % ENTRIES_PER_SHEET) + 1
   const age = patient.birthDate ? differenceInYears(new Date(), patient.birthDate) : 0
   const entry = [
-    '02',
-    padStartNumber(origin.cnes, 7, '0').slice(0, 7),
-    formatCompetence(competence),
-    `${procedure.cbo || ''}`.padStart(6, ' ').slice(0, 6),
+    type,
+    cnes,
+    competence,
+    formatBPACbo(procedure),
     padStartNumber(sheetNumber, 3, '0'),
-    padStartNumber(sequentialNumber, 2, '0'),
+    padStartNumber(sequenceNumber, 2, '0'),
     normalizeNumberText(procedure.code).padStart(10, '0').slice(0, 10),
     padStartNumber(age, 3, '0').slice(0, 3),
     padStartNumber(procedure.quantity, 6, '0').slice(0, 6),
@@ -64,23 +40,25 @@ const getConsolidatedEntry = (procedure, competence, origin, index) => {
   return entry
 }
 
-const getIndividualEntry = (procedure, competence, origin, index) => {
+const getIndividualEntry = (
+  procedure,
+  { type, cnes, competence },
+  { sheetNumber, sequenceNumber }
+) => {
   const { patient = {} } = procedure
-  const sheetNumber = Math.trunc(index / ENTRIES_PER_SHEET) + 1
-  const sequentialNumber = (index % ENTRIES_PER_SHEET) + 1
   const age = patient.birthDate ? differenceInYears(new Date(), patient.birthDate) : 0
   const birthDate = patient.birthDate ? format(patient.birthDate, 'yyyyMMdd') : EMPTY_DATE
   const date = procedure.date ? format(procedure.date, 'yyyyMMdd') : EMPTY_DATE
   const effectivePatientCNS = patient.cpf ? '' : patient.cns
   const entry = [
-    '03',
-    padStartNumber(normalizeNumberText(origin.cnes), 7, '0').slice(0, 7),
-    formatCompetence(competence),
-    `${procedure.cns || ''}`.padStart(15, ' ').slice(0, 15),
-    `${procedure.cbo || ''}`.padStart(6, ' ').slice(0, 6),
+    type,
+    cnes,
+    competence,
+    formatBPAProfessionalCns(procedure),
+    formatBPACbo(procedure),
     date,
-    padStartNumber(sheetNumber, 3, '0').slice(0, 3),
-    padStartNumber(sequentialNumber, 2, '0').slice(0, 2),
+    padStartNumber(sheetNumber, 3, '0'),
+    padStartNumber(sequenceNumber, 2, '0'),
     normalizeNumberText(procedure.code).padStart(10, '0').slice(0, 10),
     `${effectivePatientCNS || ''}`.padStart(15, ' ').slice(0, 15),
     (patient.gender || ' ').slice(0, 1).slice(0, 1),
@@ -122,41 +100,31 @@ export const generateBPA = (
   { procedures = [], origin = {}, destination = {}, competence = {}, appInfo = '' } = {},
   { consolidated = true, individual = true } = {}
 ) => {
-  const stats = { lineCount: 0, sheetCount: 0, controlAccumulator: 0 }
-
-  const consolidatedEntries = consolidated
-    ? procedures.map((procedure, index) => {
-        return getConsolidatedEntry(procedure, competence, origin, index)
-      })
-    : []
-
-  stats.lineCount += consolidatedEntries.length
-  stats.sheetCount += Math.ceil(consolidatedEntries.length / ENTRIES_PER_SHEET)
-
-  const individualEntries = individual
-    ? procedures.map((procedure, index) => {
-        const codeText = normalizeNumberText(procedure.code)
-        const code = parseInt(codeText, 10)
-        const quantity = procedure.quantity || 1
-        stats.controlAccumulator += code + quantity
-        return getIndividualEntry(procedure, competence, origin, index)
-      })
-    : []
-
-  stats.lineCount += individualEntries.length
-  stats.sheetCount += Math.ceil(individualEntries.length / ENTRIES_PER_SHEET)
-
-  const header = getHeader(competence, origin, destination, appInfo, stats)
-
-  const content = [header]
+  const formattedCompetence = formatCompetence(competence)
+  const entries = []
+  const addEntries = (type, cnes, serialize) => {
+    const context = {
+      type,
+      cnes: padStartNumber(cnes, 7, '0').slice(0, 7),
+      competence: formattedCompetence,
+    }
+    assignBPASheets(procedures, context).forEach((position) => {
+      entries.push(serialize(position.procedure, context, position))
+    })
+  }
   if (consolidated) {
-    content.push(consolidatedEntries.join(LINE_SEPARATOR))
+    addEntries('02', origin.cnes, getConsolidatedEntry)
   }
   if (individual) {
-    content.push(individualEntries.join(LINE_SEPARATOR))
+    addEntries('03', normalizeNumberText(origin.cnes), getIndividualEntry)
   }
 
-  return content.join(LINE_SEPARATOR)
+  const statistics = calculateBPAStatistics(entries)
+  const header = serializeBPAHeader(
+    { competence: formattedCompetence, origin, destination, appInfo },
+    statistics
+  )
+  return [header, ...entries, ''].join(BPA_LINE_SEPARATOR)
 }
 
 export { parseBPA, parseBPARaw } from './bpa-parser.js'

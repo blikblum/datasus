@@ -1,76 +1,6 @@
-// Field order and rules follow resources/Layout_Exportacao_BPA.pdf (July 2026).
-const origins = ['BPA', 'PNI', 'SIE', 'SIB', 'MIN', 'PAC', 'SCL', 'EXT']
-const numeric = (field, width, rules = {}) => ({ field, width, numeric: true, ...rules })
-const text = (field, width, rules = {}) => ({ field, width, ...rules })
-const number = (field, width, rules = {}) =>
-  numeric(field, width, { native: 'number', required: true, zeroPadded: true, ...rules })
-const date = (field) => numeric(field, 8, { native: 'date' })
-const flag = (field) => text(field, 1, { native: 'flag', values: ['S', 'N'] })
-
-const layouts = {
-  '02': {
-    group: 'consolidated',
-    width: 48,
-    fields: [
-      text('type', 2),
-      numeric('cnes', 7, { required: true, zeroPadded: true }),
-      numeric('competence', 6, { required: true, competence: true }),
-      text('cbo', 6),
-      number('sheetNumber', 3, { range: [1, 999] }),
-      number('sequenceNumber', 2, { range: [1, 20] }),
-      numeric('code', 10, { required: true, zeroPadded: true }),
-      number('age', 3, { range: [0, 130] }),
-      number('quantity', 6),
-      text('origin', 3, { values: origins }),
-    ],
-  },
-  '03': {
-    group: 'individual',
-    width: 351,
-    fields: [
-      text('type', 2),
-      numeric('cnes', 7, { required: true, zeroPadded: true }),
-      numeric('competence', 6, { required: true, competence: true }),
-      numeric('cns', 15, { required: true, fullWidth: true }),
-      text('cbo', 6, { required: true }),
-      date('date'),
-      number('sheetNumber', 3, { range: [1, 999] }),
-      number('sequenceNumber', 2, { range: [1, 99] }),
-      numeric('code', 10, { required: true, zeroPadded: true }),
-      numeric('patient.cns', 15, { fullWidth: true }),
-      text('patient.gender', 1, { values: ['M', 'F'] }),
-      numeric('patient.ibge', 6, { fullWidth: true }),
-      text('cid', 4),
-      number('age', 3, { range: [0, 130] }),
-      number('quantity', 6),
-      numeric('character', 2, { zeroPadded: true }),
-      numeric('authorization', 13),
-      text('origin', 3, { values: origins }),
-      text('patient.name', 30, { padding: 'right', alphanumeric: true }),
-      date('patient.birthDate'),
-      numeric('patient.race', 2, { required: true, values: ['01', '02', '03', '04', '05', '99'] }),
-      numeric('patient.ethnicity', 4, { fullWidth: true }),
-      numeric('patient.nationality', 3, { fullWidth: true }),
-      numeric('serviceCode', 3, { fullWidth: true }),
-      numeric('classification', 3, { fullWidth: true }),
-      numeric('sequenceCode', 8, { fullWidth: true }),
-      numeric('areaCode', 4, { fullWidth: true }),
-      numeric('maintainerCnpj', 14, { fullWidth: true }),
-      numeric('patient.cep', 8, { fullWidth: true }),
-      numeric('patient.placeCode', 3, { fullWidth: true }),
-      text('patient.address', 30, { padding: 'right' }),
-      text('patient.addressComplement', 10, { padding: 'right' }),
-      text('patient.addressNumber', 5, { padding: 'right' }),
-      text('patient.addressDistrict', 30, { padding: 'right' }),
-      numeric('patient.phone', 11, { padding: 'right' }),
-      text('patient.email', 40, { padding: 'right' }),
-      numeric('nationalId', 10, { zeroPadded: true }),
-      numeric('patient.cpf', 11, { fullWidth: true }),
-      flag('patient.homeless'),
-      flag('patient.noCpf'),
-    ],
-  },
-}
+import { isBPAHeaderLine, parseBPAHeader, validateBPAHeader } from './bpa-header.js'
+import { BPA_LAYOUTS, BPA_LINE_SEPARATOR, readBPAField, validCompetence } from './bpa-layout.js'
+import { createBPAStatistics } from './bpa-statistics.js'
 
 const setField = (entry, field, value) => {
   const [parent, child] = field.split('.')
@@ -83,22 +13,14 @@ const setField = (entry, field, value) => {
 }
 
 const extractFields = (line, layout) => {
-  let position = 0
   const entry = {}
-  const slices = layout.fields.map(({ field, width }) => {
-    const slice = line.slice(position, position + width)
-    position += width
-    setField(entry, field, slice.trim())
+  const slices = layout.fields.map((rule) => {
+    const slice = readBPAField(line, rule)
+    setField(entry, rule.field, slice.trim())
     return slice
   })
   return { entry, slices }
 }
-
-const validCompetence = (value) =>
-  /^\d{6}$/.test(value) &&
-  Number(value.slice(0, 4)) > 0 &&
-  Number(value.slice(4)) >= 1 &&
-  Number(value.slice(4)) <= 12
 
 const parseDate = (value) => {
   if (!/^\d{8}$/.test(value)) return null
@@ -176,7 +98,7 @@ const visitRecords = (text, onRecord, onUnknown) => {
     const line = rawLine.replace(/^\uFEFF/, '')
     if (!line.trim() || line.startsWith('01#BPA#')) return
     const recordType = line.slice(0, 2)
-    const layout = layouts[recordType]
+    const layout = BPA_LAYOUTS[recordType]
     if (layout) onRecord(line, index + 1, recordType, layout)
     else onUnknown(line, index + 1, recordType)
   })
@@ -196,38 +118,123 @@ export const parseBPARaw = (text) => {
   return records
 }
 
-export const parseBPA = (text) => {
+export const parseBPA = (text, { validateHeader = true, strictLineSeparators = false } = {}) => {
+  if (typeof text !== 'string') throw new TypeError('BPA export must be a string')
+
   const records = { consolidated: [], individual: [] }
   const errors = []
-  visitRecords(
-    text,
-    (line, lineNumber, recordType, layout) => {
-      const report = (field, value, message) =>
-        errors.push({ lineNumber, recordType, field, value, message })
-      if (line.length !== layout.width) {
+  const statisticsCollector = createBPAStatistics(() => {
+    // Record validation below reports the fields that made the statistics unavailable.
+  })
+  const reportAt = (lineNumber, recordType) => (field, value, message, code) => {
+    const error = { lineNumber, recordType, field, value, message }
+    if (code) error.code = code
+    errors.push(error)
+  }
+  const recordKeys = new Set()
+  const individualSheets = new Map()
+  const conflictingSheets = new Set()
+  let header = null
+  let headerLineNumber = null
+
+  const lines = text.split(/(\r\n|\n|\r)/)
+  for (let index = 0; index < lines.length; index += 2) {
+    const separator = lines[index + 1]
+    if (lines[index] === '' && separator === undefined) break
+    const line = lines[index].replace(/^\uFEFF/, '')
+    const lineNumber = index / 2 + 1
+    const recordType = line.slice(0, 2)
+    const report = reportAt(lineNumber, recordType)
+
+    if (strictLineSeparators && separator !== BPA_LINE_SEPARATOR) {
+      report(
+        'lineSeparator',
+        separator || '',
+        'Expected CRLF line terminator',
+        'INVALID_LINE_SEPARATOR'
+      )
+    }
+    if (!line.trim()) continue
+
+    if (isBPAHeaderLine(line)) {
+      if (!validateHeader) continue
+      const reportHeader = reportAt(lineNumber, '01')
+      if (headerLineNumber !== null) {
+        reportHeader('header', line, 'Duplicate BPA header', 'HEADER_DUPLICATE')
+      } else {
+        headerLineNumber = lineNumber
+        if (lineNumber !== 1) {
+          reportHeader('header', line, 'BPA header must be on the first line', 'HEADER_POSITION')
+        }
+        header = parseBPAHeader(line, reportHeader)
+      }
+      continue
+    }
+
+    const layout = BPA_LAYOUTS[recordType]
+    if (!layout) {
+      report('type', recordType, 'Unknown BPA record type')
+      statisticsCollector.add(line)
+      continue
+    }
+    if (line.length !== layout.width) {
+      report(
+        null,
+        line,
+        'Invalid ' +
+          layout.group +
+          ' entry width; expected ' +
+          layout.width +
+          ' characters, received ' +
+          line.length
+      )
+    }
+    const { entry, slices } = extractFields(line, layout)
+    let validSheet = true
+    let validSequence = true
+    const parsed = validateEntry(entry, slices, layout, (field, value, message) => {
+      if (layout.sheetFields.includes(field)) validSheet = false
+      if (field === 'sequenceNumber') validSequence = false
+      report(field, value, message)
+    })
+    records[layout.group].push(parsed)
+
+    const identity = statisticsCollector.add(line, validSheet)
+    if (!identity) continue
+    const { sheetKey, numberedSheetKey, recordKey } = identity
+    if (recordType === '03' && !conflictingSheets.has(numberedSheetKey)) {
+      const previousSheetKey = individualSheets.get(numberedSheetKey)
+      if (previousSheetKey && previousSheetKey !== sheetKey) {
         report(
-          null,
-          line,
-          'Invalid ' +
-            layout.group +
-            ' entry width; expected ' +
-            layout.width +
-            ' characters, received ' +
-            line.length
+          'sheetNumber',
+          entry.sheetNumber,
+          'BPA-I sheet number is shared by different professional groups',
+          'SHEET_GROUP_CONFLICT'
+        )
+        conflictingSheets.add(numberedSheetKey)
+      }
+      individualSheets.set(numberedSheetKey, sheetKey)
+    }
+    if (validSequence) {
+      if (recordKeys.has(recordKey)) {
+        report(
+          'sequenceNumber',
+          entry.sequenceNumber,
+          'Duplicate BPA record key',
+          'DUPLICATE_RECORD_KEY'
         )
       }
-      const { entry, slices } = extractFields(line, layout)
-      records[layout.group].push(validateEntry(entry, slices, layout, report))
-    },
-    (line, lineNumber, recordType) => {
-      errors.push({
-        lineNumber,
-        recordType,
-        field: 'type',
-        value: recordType,
-        message: 'Unknown BPA record type',
-      })
+      recordKeys.add(recordKey)
     }
-  )
-  return { records, errors }
+  }
+
+  const statistics = statisticsCollector.getStatistics()
+  if (header) {
+    validateBPAHeader(header, statistics, reportAt(headerLineNumber, '01'))
+  } else if (validateHeader && headerLineNumber === null) {
+    reportAt(1, '01')('header', '', 'BPA header is missing', 'HEADER_MISSING')
+  }
+
+  errors.sort((left, right) => left.lineNumber - right.lineNumber)
+  return { header, records, statistics, errors }
 }

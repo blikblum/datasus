@@ -21,6 +21,7 @@ export const getValidBPAExport = (procedures = [validProcedure], options) =>
     {
       competence: { year: 2026, month: 7 },
       origin: { cnes: '0001234', name: 'Unidade de teste' },
+      destination: { name: 'Secretaria Estadual de Saude', indicator: 'E' },
       procedures,
     },
     options

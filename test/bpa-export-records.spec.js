@@ -135,7 +135,13 @@ describe('parseBPAForInspection', () => {
     expect(indexed.individual[0].entry.sheetNumber).to.equal(null)
     expect(indexed.individual[0].rawEntry.sheetNumber).to.equal('')
     expect(indexed.individual[1].errors).to.deep.equal([])
-    expect(errors[0]).to.include({ lineNumber: 2, field: 'type' })
+    expect(errors).to.deep.include({
+      lineNumber: 2,
+      recordType: '99',
+      field: 'type',
+      value: '99',
+      message: 'Unknown BPA record type',
+    })
   })
 
   it('keeps valid native records in a file containing malformed fields and paginates all recognized records', () => {
